@@ -32,7 +32,12 @@ free credential file once:
 3. In **APIs & Services → OAuth consent screen**, choose **External**, fill
    in the minimal required fields (app name + your email), then under
    **Audience/Test users** add the Google address of the YouTube account.
-   You can leave it in *Testing* mode — test users work fine.
+   Then click **Publish app** (push it to *In production*) and **skip
+   verification** — do **not** leave it in *Testing* mode: Google expires
+   test-user refresh tokens after 7 days, which would force a re-consent
+   every week. An unverified personal app merely shows a bypassable
+   "unverified app" screen and is capped at 100 users — irrelevant for one
+   person.
 4. In **APIs & Services → Credentials**, **Create credentials → OAuth client
    ID**, application type **Desktop app**, then **Download JSON**.
 5. Save the downloaded file as `client_secret.json` in this directory.
@@ -59,12 +64,38 @@ app: click *Advanced → Go to yt-export (unsafe)*; that's normal for test-mode
 apps you own. The authorization is saved to `token.json`, so later runs are
 silent and unattended.
 
-### Authorizing on a headless machine (this box)
+### Getting client_secret.json onto this box
 
-The OAuth flow redirects to `http://localhost:<port>`, which must reach the
-machine running the script. Two options:
+This box runs sshd, so from your laptop:
 
-**Option A — SSH port forward** (run from your laptop):
+```bash
+scp ~/Downloads/client_secret_*.json <you>@192.168.92.9:/tmp/client_secret.json
+```
+
+then move it to `/home/gina/git/yt-export/client_secret.json` (or just tell
+Gina where you put it). Alternatively paste the JSON contents to Gina in
+chat: Google explicitly treats desktop-app client secrets as non-confidential
+(they ship inside every installed desktop app), and the file is gitignored
+here either way.
+
+### Authorizing this box (one-time)
+
+`token.json` is what the box keeps; the consent click is the only step that
+needs a browser. Pick whichever is easiest:
+
+**Option A — paste-back flow, no tunneling needed** (recommended):
+
+```bash
+.venv/bin/python authorize_paste.py start     # prints a consent URL
+# open that URL on ANY device (phone is fine), pick your account, Allow
+# the browser lands on http://localhost:8095/… which will not load — expected
+.venv/bin/python authorize_paste.py finish '<FULL URL from the address bar>'
+```
+
+The one-time code inside the pasted URL expires in minutes and is exchanged
+directly box→Google; the refresh token never leaves this machine.
+
+**Option B — SSH port forward** (run from your laptop):
 
 ```bash
 ssh -L 8090:localhost:8090 <you>@<box>
@@ -75,7 +106,7 @@ ssh -L 8090:localhost:8090 <you>@<box>
 # tunnel delivers to the box, and the script continues automatically.
 ```
 
-**Option B — authorize on your laptop, copy the token.** Run the script once
+**Option C — authorize on your laptop, copy the token.** Run the script once
 on any machine with a browser, using the same `client_secret.json`, then copy
 the resulting `token.json` to this box. Tokens are portable; they keep
 refreshing on their own.
@@ -126,6 +157,7 @@ run prints its own usage.
 ## Files
 
 - `yt_export.py` — the exporter (main program)
+- `authorize_paste.py` — one-time consent for headless boxes (paste-back flow)
 - `fetch_wl_ytdlp.sh` — Watch Later fallback via yt-dlp + browser cookies
 - `setup.sh` — creates the virtualenv and installs dependencies
 - `requirements.txt` — Python dependencies
