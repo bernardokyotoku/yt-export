@@ -40,6 +40,10 @@ free credential file once:
    person.
 4. In **APIs & Services → Credentials**, **Create credentials → OAuth client
    ID**, application type **Desktop app**, then **Download JSON**.
+   Desktop is strongly preferred: loopback redirects work on any port with
+   no registration. If you pick **Web application** instead, you must add
+   `http://localhost:8095/` to its **Authorized redirect URIs** — exact
+   match, including the trailing slash.
 5. Save the downloaded file as `client_secret.json` in this directory.
 
 You can revoke the app's access anytime at

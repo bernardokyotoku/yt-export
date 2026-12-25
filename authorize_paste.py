@@ -40,6 +40,14 @@ def cmd_start(args):
     secrets_path = Path(args.client_secrets)
     if not secrets_path.exists():
         sys.exit(f"error: {secrets_path} not found — do the README.md setup first.")
+    cfg = json.loads(secrets_path.read_text(encoding="utf-8"))
+    if "web" in cfg:
+        print(f"NOTE: this is a WEB-application client. For this flow,")
+        print(f"      {redirect_uri()} must be listed under 'Authorized redirect")
+        print("      URIs' for this client in the Google Cloud console (exact match),")
+        print("      otherwise Google shows redirect_uri_mismatch after consent.")
+        print(f"      Registered now: {cfg['web'].get('redirect_uris', [])}")
+        print()
     flow = Flow.from_client_secrets_file(str(secrets_path), SCOPES,
                                          redirect_uri=redirect_uri())
     verifier = base64.urlsafe_b64encode(secrets.token_bytes(48)).rstrip(b"=").decode()
