@@ -58,6 +58,23 @@ cd ~/git/yt-export
 handles systems like this one, where `python3 -m venv` lacks `ensurepip`, by
 bootstrapping pip via get-pip.py.)
 
+## API-key mode (public data only)
+
+This box keeps its API keys in `~/.dsh/.env`; `yt_export.py` reads the
+`YT_API_KEY` line from there (or `$YT_API_KEY`, or `--api-key-file PATH`)
+and never prints it. With just the key you can export everything **public**
+about any channel — including your own public playlists and uploads:
+
+```bash
+.venv/bin/python yt_export.py --channel @handle
+.venv/bin/python yt_export.py --channel UCxxxxxxxxxxxx           # channel id
+.venv/bin/python yt_export.py --channel "https://www.youtube.com/@handle"
+```
+
+Liked videos, Watch Later and private/unlisted playlists are *personal*
+data — Google releases those only over OAuth, so no API key can ever read
+them. The OAuth setup below is the only route to those.
+
 The first run opens a browser to pick your Google account and consent once —
 Google will show an "unverified app" warning because it's your own personal
 app: click *Advanced → Go to yt-export (unsafe)*; that's normal for test-mode
@@ -148,6 +165,7 @@ run prints its own usage.
 
 ```bash
 .venv/bin/python yt_export.py --playlists 'music|workout'   # only matching playlists
+.venv/bin/python yt_export.py --channel @somebody           # public export of a channel
 .venv/bin/python yt_export.py --skip-items                  # metadata only, seconds
 .venv/bin/python yt_export.py --skip-playlists              # just likes / WL / LM
 .venv/bin/python yt_export.py --max-items 10                # quick test run

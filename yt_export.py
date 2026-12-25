@@ -3,11 +3,16 @@
 yt_export — export YOUR YouTube account data: your playlists, liked videos,
 watch later, and liked music.
 
-Uses the official YouTube Data API v3 with your own OAuth credentials
-(read-only scope). One-time Google Cloud setup is described in README.md
-(about 5 minutes). Then:
+Two access modes:
 
-    python3 yt_export.py            # full export into ./out/<timestamp>/
+  personal — your playlists, liked videos, watch later (OAuth, one-time
+             setup in README.md)
+  channel  — any channel's PUBLIC playlists + uploads, using just a Google
+             API key (picked up from $YT_API_KEY or ~/.dsh/.env — never
+             printed, never committed)
+
+    python3 yt_export.py                        # personal → out/<timestamp>/
+    python3 yt_export.py --channel @somebody    # channel → out/<timestamp>/
 
 What you get per run, inside out/<timestamp>/:
     export.json          everything, machine-readable
@@ -24,6 +29,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import os
 import re
 import sys
 import time
@@ -48,6 +54,9 @@ SPECIALS = {
 }
 
 CSV_FIELDS = ["position", "videoId", "url", "title", "channel", "addedAt", "videoPublishedAt"]
+
+# This box keeps its API keys in ~/.dsh/.env; only the YT_API_KEY line is read.
+DEFAULT_ENV_FILE = Path.home() / ".dsh" / ".env"
 
 API_CALLS = 0
 
@@ -138,6 +147,31 @@ def get_credentials(args) -> Credentials:
     return creds
 
 
+# ------------------------------------------------------------------- api key
+
+def resolve_api_key(args):
+    """Return a Google API key string, or None. Never logs the key itself."""
+    if args.api_key_file:
+        p = Path(args.api_key_file)
+        if not p.is_file():
+            die(f"api-key file not found: {p}")
+        key = p.read_text(encoding="utf-8").strip().splitlines()[0].strip()
+    else:
+        key = os.environ.get("YT_API_KEY", "").strip() or None
+        if not key and DEFAULT_ENV_FILE.is_file():
+            for line in DEFAULT_ENV_FILE.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if line.startswith("YT_API_KEY=") and not line.startswith("#"):
+                    key = line.split("=", 1)[1].strip().strip('"').strip("'")
+                    break
+    if not key:
+        return None
+    if not key.startswith("AIza"):
+        die("the configured YT_API_KEY does not look like a Google API key "
+            "(expected AIza…); refusing to send it to Google.")
+    return key
+
+
 # ------------------------------------------------------------------- fetch
 
 def slim_item(item):
@@ -193,41 +227,72 @@ def write_items_csv(path: Path, items):
 
 def write_summary_md(path: Path, master):
     ch = master["channel"]
+    mode = ("channel — public data (API key)" if master.get("mode") == "channel"
+            else "personal (OAuth)")
     lines = [
         f"# YouTube export — {ch['title']}",
-        f"Exported {master['exportedAt']}",
+        f"Exported {master['exportedAt']} — {mode}",
         "",
-        "## Your playlists",
+        "## Playlists",
         "",
         "| # | Playlist | Privacy | Videos exported |",
         "|---|----------|---------|-----------------|",
     ]
     for idx, pl in enumerate(master["playlists"], 1):
         lines.append(f"| {idx} | {pl['title']} | {pl['privacy']} | {len(pl.get('items', []))} |")
-    lines += ["", "## Special playlists", ""]
-    for entry in master["special"].values():
-        note = f" — *{entry['note']}*" if entry["note"] else ""
-        lines.append(f"- **{entry['label']}**: {len(entry['items'])} videos{note}")
+    if master.get("special"):
+        lines += ["", "## Special playlists", ""]
+        for entry in master["special"].values():
+            note = f" — *{entry['note']}*" if entry["note"] else ""
+            lines.append(f"- **{entry['label']}**: {len(entry['items'])} videos{note}")
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 # ------------------------------------------------------------------- export
 
-def export(yt, args, outdir: Path):
-    resp = api(yt.channels().list(part="snippet,contentDetails,statistics", mine=True))
-    if not resp.get("items"):
-        die("This Google account has no YouTube channel.")
-    ch = resp["items"][0]
-    channel = {
+def channel_dict(ch):
+    return {
         "id": ch["id"],
         "title": ch["snippet"]["title"],
         "since": ch["snippet"].get("publishedAt"),
         "relatedPlaylists": ch["contentDetails"].get("relatedPlaylists", {}),
     }
+
+
+def fill_playlist_items(yt, args, outdir, playlists):
+    total = len(playlists)
+    for idx, pl in enumerate(playlists, 1):
+        eprint(f"[{idx}/{total}] {pl['title']} ({pl.get('itemCount') or '?'} videos)…")
+        items = [] if args.skip_items else fetch_items(yt, pl["id"], args.max_items)
+        pl["items"] = items
+        if not args.skip_items:
+            write_items_csv(outdir / f"{idx:02d}-{slugify(pl['title'])}.csv", items)
+
+
+def finalize(outdir: Path, master):
+    with open(outdir / "playlists.csv", "w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(["id", "title", "privacy", "itemCount", "publishedAt", "description"])
+        for pl in master["playlists"]:
+            desc = " ".join((pl["description"] or "").split())
+            w.writerow([pl["id"], pl["title"], pl["privacy"],
+                        pl["itemCount"], pl["publishedAt"], desc])
+
+    (outdir / "export.json").write_text(
+        json.dumps(master, ensure_ascii=False, indent=2), encoding="utf-8")
+    write_summary_md(outdir / "summary.md", master)
+
+
+def export_personal(yt, args, outdir: Path):
+    resp = api(yt.channels().list(part="snippet,contentDetails,statistics", mine=True))
+    if not resp.get("items"):
+        die("This Google account has no YouTube channel.")
+    channel = channel_dict(resp["items"][0])
     eprint(f"Signed in as: {channel['title']}")
 
     master = {
         "exportedAt": datetime.now(timezone.utc).isoformat(),
+        "mode": "personal",
         "channel": channel,
         "playlists": [],
         "special": {},
@@ -256,13 +321,7 @@ def export(yt, args, outdir: Path):
         eprint(f"{len(master['playlists'])} of {seen} playlist(s) will be exported.")
 
     # --- items per playlist ---
-    total = len(master["playlists"])
-    for idx, pl in enumerate(master["playlists"], 1):
-        eprint(f"[{idx}/{total}] {pl['title']} ({pl['itemCount']} videos)…")
-        items = [] if args.skip_items else fetch_items(yt, pl["id"], args.max_items)
-        pl["items"] = items
-        if not args.skip_items:
-            write_items_csv(outdir / f"{idx:02d}-{slugify(pl['title'])}.csv", items)
+    fill_playlist_items(yt, args, outdir, master["playlists"])
 
     # --- special playlists: likes, watch later, liked music ---
     for pid, (fname, label) in SPECIALS.items():
@@ -292,19 +351,65 @@ def export(yt, args, outdir: Path):
         if entry["items"]:
             write_items_csv(outdir / f"{fname}.csv", entry["items"])
 
-    # --- playlists.csv ---
-    with open(outdir / "playlists.csv", "w", newline="", encoding="utf-8") as fh:
-        w = csv.writer(fh)
-        w.writerow(["id", "title", "privacy", "itemCount", "publishedAt", "description"])
-        for pl in master["playlists"]:
-            desc = " ".join((pl["description"] or "").split())
-            w.writerow([pl["id"], pl["title"], pl["privacy"],
-                        pl["itemCount"], pl["publishedAt"], desc])
+    finalize(outdir, master)
+    return master
 
-    # --- export.json + summary.md ---
-    (outdir / "export.json").write_text(
-        json.dumps(master, ensure_ascii=False, indent=2), encoding="utf-8")
-    write_summary_md(outdir / "summary.md", master)
+
+def resolve_channel(yt, ident):
+    ident = (ident or "").strip()
+    if "/" in ident:  # accept full channel URLs
+        ident = ident.rstrip("/").rsplit("/", 1)[-1]
+    ident = ident.lstrip("@")
+    for kw in ({"id": ident}, {"forHandle": ident}, {"forUsername": ident}):
+        resp = api(yt.channels().list(part="snippet,contentDetails,statistics", **kw))
+        if resp.get("items"):
+            return resp["items"][0]
+    die(f"channel not found: {ident!r} (tried id, @handle and username)")
+
+
+def export_channel(yt, args, outdir: Path, ident):
+    channel = channel_dict(resolve_channel(yt, ident))
+    eprint(f"Channel: {channel['title']} ({channel['id']}) — public export")
+
+    master = {
+        "exportedAt": datetime.now(timezone.utc).isoformat(),
+        "mode": "channel",
+        "channel": channel,
+        "playlists": [],
+        "special": {},
+    }
+
+    if not args.skip_playlists:
+        eprint("Fetching the channel's public playlists…")
+        seen = 0
+        for pl in paginate(lambda pt: yt.playlists().list(
+                part="snippet,status,contentDetails", channelId=channel["id"],
+                maxResults=PAGE_SIZE, pageToken=pt), "items"):
+            seen += 1
+            title = pl["snippet"]["title"]
+            if args.playlists and not re.search(args.playlists, title, re.IGNORECASE):
+                eprint(f"  skipping “{title}” (filtered by --playlists)")
+                continue
+            master["playlists"].append({
+                "id": pl["id"],
+                "title": title,
+                "description": pl["snippet"].get("description", ""),
+                "privacy": pl["status"].get("privacyStatus"),
+                "itemCount": pl["contentDetails"].get("itemCount"),
+                "publishedAt": pl["snippet"].get("publishedAt"),
+            })
+        eprint(f"{len(master['playlists'])} of {seen} public playlist(s) will be exported.")
+
+    uploads = channel["relatedPlaylists"].get("uploads")
+    if uploads:
+        master["playlists"].append({
+            "id": uploads, "title": "Uploads",
+            "description": "The channel's uploads (special playlist)",
+            "privacy": "public", "itemCount": None, "publishedAt": None,
+        })
+
+    fill_playlist_items(yt, args, outdir, master["playlists"])
+    finalize(outdir, master)
     return master
 
 
@@ -335,14 +440,35 @@ def parse_args(argv=None):
     p.add_argument("--skip-items", action="store_true",
                    help="export playlist metadata only, no videos (fastest)")
     p.add_argument("--skip-playlists", action="store_true",
-                   help="skip your playlists; fetch only likes / watch later / liked music")
+                   help="skip the channel's playlists; fetch only uploads "
+                        "(with --channel) or likes/WL/LM (personal)")
+    p.add_argument("--channel", metavar="HANDLE|ID|URL",
+                   help="export this channel's PUBLIC playlists and uploads — "
+                        "works with just an API key, no OAuth needed")
+    p.add_argument("--api-key-file", metavar="PATH",
+                   help="file containing a Google API key (default: $YT_API_KEY "
+                        "env var, then the YT_API_KEY line in ~/.dsh/.env)")
     return p.parse_args(argv)
 
 
 def main(argv=None):
     args = parse_args(argv)
-    creds = get_credentials(args)
-    yt = build("youtube", "v3", credentials=creds)
+    api_key = resolve_api_key(args)
+
+    if args.channel:
+        if api_key:
+            yt = build("youtube", "v3", developerKey=api_key)
+        else:
+            yt = build("youtube", "v3", credentials=get_credentials(args))
+    else:
+        if api_key and not Path(args.client_secrets).exists() and not Path(args.token).exists():
+            die("No OAuth credentials here, so your private data (likes, watch "
+                "later, private playlists) is not reachable — and an API key "
+                "can never read it; that's Google's design.\n"
+                "The API key that IS configured reads public data:\n"
+                "  .venv/bin/python yt_export.py --channel <handle|id|URL>\n"
+                "For likes/private data, finish the OAuth setup in README.md.")
+        yt = build("youtube", "v3", credentials=get_credentials(args))
 
     outroot = Path(args.out)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
@@ -357,21 +483,28 @@ def main(argv=None):
     except OSError:
         pass
 
-    master = export(yt, args, outdir)
+    if args.channel:
+        master = export_channel(yt, args, outdir, args.channel)
+    else:
+        master = export_personal(yt, args, outdir)
 
     videos = sum(len(pl.get("items", [])) for pl in master["playlists"])
-    liked = master["special"]["liked-videos"]
-    wl = master["special"]["watch-later"]
-    lm = master["special"]["liked-music"]
     eprint("")
-    eprint(f"✔ Playlists:   {len(master['playlists'])} ({videos} videos)")
-    eprint(f"✔ Liked:       {len(liked['items'])} videos")
-    eprint(f"• Watch later: {len(wl['items'])} videos"
-           + (f" — {wl['note']}" if wl["note"] else ""))
-    if lm["items"]:
-        eprint(f"✔ Liked music: {len(lm['items'])} videos")
-    elif lm["note"]:
-        eprint(f"• Liked music: {lm['note']}")
+    if master.get("mode") == "channel":
+        eprint(f"✔ Channel export: {master['channel']['title']} — "
+               f"{len(master['playlists'])} public playlists ({videos} videos)")
+    else:
+        liked = master["special"]["liked-videos"]
+        wl = master["special"]["watch-later"]
+        lm = master["special"]["liked-music"]
+        eprint(f"✔ Playlists:   {len(master['playlists'])} ({videos} videos)")
+        eprint(f"✔ Liked:       {len(liked['items'])} videos")
+        eprint(f"• Watch later: {len(wl['items'])} videos"
+               + (f" — {wl['note']}" if wl["note"] else ""))
+        if lm["items"]:
+            eprint(f"✔ Liked music: {len(lm['items'])} videos")
+        elif lm["note"]:
+            eprint(f"• Liked music: {lm['note']}")
     eprint(f"✔ Output:      {outdir.resolve()}")
     eprint(f"  Quota used this run ≈ {API_CALLS} of 10,000 daily units")
 
