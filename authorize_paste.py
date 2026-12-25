@@ -55,8 +55,7 @@ def cmd_start(args):
         hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
     url, state = flow.authorization_url(
         access_type="offline", prompt="consent",
-        code_verifier=verifier, code_challenge=challenge,
-        code_challenge_method="S256")
+        code_challenge=challenge, code_challenge_method="S256")
     Path(STATE_FILE).write_text(json.dumps({
         "verifier": verifier,
         "state": state,
@@ -66,7 +65,7 @@ def cmd_start(args):
     print()
     print(url)
     print()
-    print("If Google warns the app is unverified: Advanced -> Go to yt-export.")
+    print("If Google warns the app is unverified: Advanced -> Go to <your app name> (unsafe).")
     print(f"STEP 2 — after allowing, the browser lands on http://localhost:{PORT}/…")
     print("          and the page will not load. That is expected.")
     print("STEP 3 — copy the FULL URL from the address bar, then run here:")
