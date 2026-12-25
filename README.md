@@ -58,7 +58,7 @@ cd ~/git/yt-export
 handles systems like this one, where `python3 -m venv` lacks `ensurepip`, by
 bootstrapping pip via get-pip.py.)
 
-## API-key mode (public data only)
+## API-key mode (public data, plus unlisted by ID)
 
 This box keeps its API keys in `~/.dsh/.env`; `yt_export.py` reads the
 `YT_API_KEY` line from there (or `$YT_API_KEY`, or `--api-key-file PATH`)
@@ -71,9 +71,19 @@ about any channel — including your own public playlists and uploads:
 .venv/bin/python yt_export.py --channel "https://www.youtube.com/@handle"
 ```
 
-Liked videos, Watch Later and private/unlisted playlists are *personal*
-data — Google releases those only over OAuth, so no API key can ever read
-them. The OAuth setup below is the only route to those.
+Individual playlists work too — **public and unlisted alike** — when you give
+the script the playlist ID or URL (repeat `--playlist` for several):
+
+```bash
+.venv/bin/python yt_export.py --playlist PLxxxxxxxx
+.venv/bin/python yt_export.py --playlist "https://www.youtube.com/playlist?list=PLxxxxxxxx"
+```
+
+Liked videos, Watch Later and *private* playlists are personal data —
+Google releases those only over OAuth. No API-key configuration can ever
+read them: console restrictions only narrow where a key works, they never
+widen what it sees, because a key carries no user identity. The OAuth setup
+below is the only route to those.
 
 The first run opens a browser to pick your Google account and consent once —
 Google will show an "unverified app" warning because it's your own personal
@@ -166,6 +176,7 @@ run prints its own usage.
 ```bash
 .venv/bin/python yt_export.py --playlists 'music|workout'   # only matching playlists
 .venv/bin/python yt_export.py --channel @somebody           # public export of a channel
+.venv/bin/python yt_export.py --playlist PLxxxx --playlist PLyyyy  # by id, incl. unlisted
 .venv/bin/python yt_export.py --skip-items                  # metadata only, seconds
 .venv/bin/python yt_export.py --skip-playlists              # just likes / WL / LM
 .venv/bin/python yt_export.py --max-items 10                # quick test run

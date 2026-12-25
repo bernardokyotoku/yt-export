@@ -7,12 +7,15 @@ Two access modes:
 
   personal — your playlists, liked videos, watch later (OAuth, one-time
              setup in README.md)
-  channel  — any channel's PUBLIC playlists + uploads, using just a Google
-             API key (picked up from $YT_API_KEY or ~/.dsh/.env — never
-             printed, never committed)
+  channel   — any channel's PUBLIC playlists + uploads, using just a Google
+              API key (picked up from $YT_API_KEY or ~/.dsh/.env — never
+              printed, never committed)
+  playlists — specific playlists by ID or URL; public AND unlisted ones work
+              with just the API key; private ones need OAuth
 
-    python3 yt_export.py                        # personal → out/<timestamp>/
+    python3 yt_export.py                         # personal → out/<timestamp>/
     python3 yt_export.py --channel @somebody    # channel → out/<timestamp>/
+    python3 yt_export.py --playlist PLxxxx URL   # playlists by id/url
 
 What you get per run, inside out/<timestamp>/:
     export.json          everything, machine-readable
@@ -272,11 +275,12 @@ def fill_playlist_items(yt, args, outdir, playlists):
 def finalize(outdir: Path, master):
     with open(outdir / "playlists.csv", "w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh)
-        w.writerow(["id", "title", "privacy", "itemCount", "publishedAt", "description"])
+        w.writerow(["id", "title", "owner", "privacy", "itemCount",
+                    "publishedAt", "description"])
         for pl in master["playlists"]:
             desc = " ".join((pl["description"] or "").split())
-            w.writerow([pl["id"], pl["title"], pl["privacy"],
-                        pl["itemCount"], pl["publishedAt"], desc])
+            w.writerow([pl["id"], pl["title"], pl.get("owner", ""),
+                        pl["privacy"], pl["itemCount"], pl["publishedAt"], desc])
 
     (outdir / "export.json").write_text(
         json.dumps(master, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -413,6 +417,58 @@ def export_channel(yt, args, outdir: Path, ident):
     return master
 
 
+def resolve_playlist_ident(ident):
+    ident = (ident or "").strip()
+    if "list=" in ident:  # accept full playlist URLs
+        m = re.search(r"[?&]list=([A-Za-z0-9_-]+)", ident)
+        if m:
+            ident = m.group(1)
+    ident = ident.rstrip("/")
+    if not ident:
+        die("empty playlist id")
+    return ident
+
+
+def export_playlists(yt, args, outdir, idents):
+    master = {
+        "exportedAt": datetime.now(timezone.utc).isoformat(),
+        "mode": "playlists",
+        "channel": {"id": None, "title": "playlists by ID",
+                    "since": None, "relatedPlaylists": {}},
+        "playlists": [],
+        "special": {},
+    }
+    for ident in idents:
+        pid = resolve_playlist_ident(ident)
+        eprint(f"Fetching playlist {pid}…")
+        try:
+            meta = fetch_playlist_meta(yt, pid)
+        except HttpError as e:
+            status = getattr(getattr(e, "resp", None), "status", 0) or 0
+            eprint(f"  HTTP {status} — not visible with current credentials; skipped.")
+            continue
+        if not meta:
+            eprint("  not visible with current credentials (private or deleted). "
+                   "Private playlists are OAuth-only — see README.md.")
+            continue
+        sn = meta["snippet"]
+        master["playlists"].append({
+            "id": meta["id"],
+            "title": sn.get("title"),
+            "owner": sn.get("channelTitle"),
+            "description": sn.get("description", ""),
+            "privacy": meta["status"].get("privacyStatus"),
+            "itemCount": meta["contentDetails"].get("itemCount"),
+            "publishedAt": sn.get("publishedAt"),
+        })
+    if not master["playlists"]:
+        die("none of the requested playlists are visible with the current credentials.")
+    eprint(f"{len(master['playlists'])} playlist(s) visible and exportable.")
+    fill_playlist_items(yt, args, outdir, master["playlists"])
+    finalize(outdir, master)
+    return master
+
+
 # ------------------------------------------------------------------- main
 
 def parse_args(argv=None):
@@ -445,6 +501,10 @@ def parse_args(argv=None):
     p.add_argument("--channel", metavar="HANDLE|ID|URL",
                    help="export this channel's PUBLIC playlists and uploads — "
                         "works with just an API key, no OAuth needed")
+    p.add_argument("--playlist", action="append", metavar="ID|URL",
+                   help="export this playlist by ID or URL (repeatable) — "
+                        "public and unlisted need only the API key; "
+                        "private playlists need OAuth")
     p.add_argument("--api-key-file", metavar="PATH",
                    help="file containing a Google API key (default: $YT_API_KEY "
                         "env var, then the YT_API_KEY line in ~/.dsh/.env)")
@@ -455,7 +515,7 @@ def main(argv=None):
     args = parse_args(argv)
     api_key = resolve_api_key(args)
 
-    if args.channel:
+    if args.playlist or args.channel:
         if api_key:
             yt = build("youtube", "v3", developerKey=api_key)
         else:
@@ -465,8 +525,10 @@ def main(argv=None):
             die("No OAuth credentials here, so your private data (likes, watch "
                 "later, private playlists) is not reachable — and an API key "
                 "can never read it; that's Google's design.\n"
-                "The API key that IS configured reads public data:\n"
+                "The API key that IS configured reads public (and unlisted,\n"
+                "by ID) data:\n"
                 "  .venv/bin/python yt_export.py --channel <handle|id|URL>\n"
+                "  .venv/bin/python yt_export.py --playlist <playlist-id|URL>\n"
                 "For likes/private data, finish the OAuth setup in README.md.")
         yt = build("youtube", "v3", credentials=get_credentials(args))
 
@@ -483,7 +545,9 @@ def main(argv=None):
     except OSError:
         pass
 
-    if args.channel:
+    if args.playlist:
+        master = export_playlists(yt, args, outdir, args.playlist)
+    elif args.channel:
         master = export_channel(yt, args, outdir, args.channel)
     else:
         master = export_personal(yt, args, outdir)
@@ -493,6 +557,9 @@ def main(argv=None):
     if master.get("mode") == "channel":
         eprint(f"✔ Channel export: {master['channel']['title']} — "
                f"{len(master['playlists'])} public playlists ({videos} videos)")
+    elif master.get("mode") == "playlists":
+        eprint(f"✔ Playlists by ID: {len(master['playlists'])} playlist(s) "
+               f"({videos} videos)")
     else:
         liked = master["special"]["liked-videos"]
         wl = master["special"]["watch-later"]
