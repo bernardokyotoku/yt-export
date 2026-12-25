@@ -1,0 +1,5 @@
+google-api-python-client>=2.100
+google-auth-oauthlib>=1.2
+# optional — only needed for fetch_wl_ytdlp.sh (Watch Later fallback),
+# but installed here so that script works out of the box too
+yt-dlp

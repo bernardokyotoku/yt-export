@@ -1,0 +1,135 @@
+# yt-export
+
+Export **your** YouTube account data — your playlists, liked videos, Watch
+Later and liked music — into JSON, CSV and Markdown files, using the official
+YouTube Data API v3 with a read-only scope. Everything stays on your machine;
+the only network traffic is to Google's API.
+
+Files produced per run (in `out/<timestamp>/`, plus an `out/latest` symlink):
+
+| File | Contents |
+|------|----------|
+| `export.json` | everything, one machine-readable document |
+| `playlists.csv` | one row per playlist (title, privacy, count, description…) |
+| `NN-<slug>.csv` | one row per video for each of your playlists |
+| `liked-videos.csv` | your likes (special playlist `LL`) |
+| `watch-later.csv` | Watch Later (`WL`) — usually empty via API, see below |
+| `liked-music.csv` | YouTube Music likes (`LM`), if the account has any |
+| `summary.md` | human-readable overview |
+
+Each video row carries: position, video ID, URL, title, channel, when you
+added it, and when the video was published.
+
+## One-time Google Cloud setup (~5 minutes)
+
+The script talks to Google as *your own* OAuth app, so you need to create a
+free credential file once:
+
+1. Go to <https://console.cloud.google.com/> and create a project (any name,
+   e.g. `yt-export`).
+2. In **APIs & Services → Library**, find **YouTube Data API v3** and click
+   **Enable**.
+3. In **APIs & Services → OAuth consent screen**, choose **External**, fill
+   in the minimal required fields (app name + your email), then under
+   **Audience/Test users** add the Google address of the YouTube account.
+   You can leave it in *Testing* mode — test users work fine.
+4. In **APIs & Services → Credentials**, **Create credentials → OAuth client
+   ID**, application type **Desktop app**, then **Download JSON**.
+5. Save the downloaded file as `client_secret.json` in this directory.
+
+You can revoke the app's access anytime at
+<https://myaccount.google.com/permissions>. The scope requested is
+`youtube.readonly`.
+
+## Run it
+
+```bash
+cd ~/git/yt-export
+./setup.sh                                # once — creates .venv, installs deps
+.venv/bin/python yt_export.py
+```
+
+(The `.venv` is already created and working on this box. `setup.sh` also
+handles systems like this one, where `python3 -m venv` lacks `ensurepip`, by
+bootstrapping pip via get-pip.py.)
+
+The first run opens a browser to pick your Google account and consent once —
+Google will show an "unverified app" warning because it's your own personal
+app: click *Advanced → Go to yt-export (unsafe)*; that's normal for test-mode
+apps you own. The authorization is saved to `token.json`, so later runs are
+silent and unattended.
+
+### Authorizing on a headless machine (this box)
+
+The OAuth flow redirects to `http://localhost:<port>`, which must reach the
+machine running the script. Two options:
+
+**Option A — SSH port forward** (run from your laptop):
+
+```bash
+ssh -L 8090:localhost:8090 <you>@<box>
+# on the box:
+.venv/bin/python yt_export.py --no-browser --port 8090
+# copy the https://accounts.google.com/... URL it prints into your laptop
+# browser; after consent the redirect lands on localhost:8090, which the
+# tunnel delivers to the box, and the script continues automatically.
+```
+
+**Option B — authorize on your laptop, copy the token.** Run the script once
+on any machine with a browser, using the same `client_secret.json`, then copy
+the resulting `token.json` to this box. Tokens are portable; they keep
+refreshing on their own.
+
+Once `token.json` exists here, I/you can re-run exports on this box without
+any browser at all.
+
+## Watch Later, and other things the API can't give you
+
+- **Watch Later (`WL`)**: Google stopped serving its contents through the
+  Data API (it comes back empty). Use the included fallback on a machine
+  where your browser is logged into YouTube:
+
+  ```bash
+  ./fetch_wl_ytdlp.sh chrome        # or firefox / edge / brave / chromium
+  # writes out/watch-later.json
+  ```
+
+- **Liked music (`LM`)** is fetched automatically when it exists.
+
+- **Playlists saved from other channels** (the *Save playlist* button):
+  no official API exposes them. If you have a handful, export each by URL:
+
+  ```bash
+  .venv/bin/yt-dlp --flat-playlist -J \
+    "https://www.youtube.com/playlist?list=PLxxxxxxxx" > playlist.json
+  ```
+
+  Those don't require any login when the playlist is public.
+
+## Quota
+
+The free tier gives 10,000 API units per day. Every call this script makes
+costs exactly 1 unit and fetches up to 50 videos, so even a library of
+5,000 videos uses ~120 units — about 0.001% of the daily allowance. Each
+run prints its own usage.
+
+## Handy flags
+
+```bash
+.venv/bin/python yt_export.py --playlists 'music|workout'   # only matching playlists
+.venv/bin/python yt_export.py --skip-items                  # metadata only, seconds
+.venv/bin/python yt_export.py --skip-playlists              # just likes / WL / LM
+.venv/bin/python yt_export.py --max-items 10                # quick test run
+.venv/bin/python yt_export.py --reauth                      # switch Google account
+```
+
+## Files
+
+- `yt_export.py` — the exporter (main program)
+- `fetch_wl_ytdlp.sh` — Watch Later fallback via yt-dlp + browser cookies
+- `setup.sh` — creates the virtualenv and installs dependencies
+- `requirements.txt` — Python dependencies
+- `.gitignore` — keeps `client_secret.json`, `token.json` and `out/` out of git
+
+`client_secret.json` and `token.json` are **secrets**; don't commit or share
+them (the `.gitignore` already excludes them).

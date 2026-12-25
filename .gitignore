@@ -1,0 +1,7 @@
+# secrets & personal data — never commit these
+client_secret.json
+token.json
+out/
+.venv/
+__pycache__/
+*.pyc
